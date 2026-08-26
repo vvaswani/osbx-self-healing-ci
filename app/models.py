@@ -20,12 +20,14 @@ class Book(Base):
     author: Mapped[str] = mapped_column(String(255))
     publisher: Mapped[str] = mapped_column(String(255), nullable=False)
 
+
 # Pydantic models
 class BookIn(BaseModel):
     """Pydantic model for book input"""
 
     title: str
     author: str
+    publisher: str = "Unknown"
 
 
 class BookOut(BaseModel):
