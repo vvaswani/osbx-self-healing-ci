@@ -1,47 +1,53 @@
-# osbx-self-healing-ci
+# Self-Healing CI
 
 A self-healing CI system built on [OpenSandbox](https://github.com/ryanrjohnston/opensandbox) and [MCP](https://modelcontextprotocol.io/). When the agent is invoked on a pull request, it creates an ephemeral sandbox, diagnoses the failures, fixes the source code, and opens a fix branch + PR comment, all automatically.
+
+## Example
+
+- Deliberately broken PR: https://github.com/vvaswani/osbx-self-healing-ci/pull/6
+- Agent diagnosis: https://github.com/vvaswani/osbx-self-healing-ci/pull/6#issuecomment-5431021036
+- Agent fix: https://github.com/vvaswani/osbx-self-healing-ci/pull/7
 
 ## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                     GitHub PR                                │
-│         (tests fail → webhook)                │
+│                     GitHub PR                               │
+│         (tests fail → webhook)                              │
 └───────────────┬─────────────────────────────────────────────┘
                 │ POST /fix
                 ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  Agent Service (agent/main.py, port 8081)                    │
-│  ┌──────────┐  ┌──────────────┐  ┌──────────────────────┐  │
-│  │ FastAPI  │  │ Google ADK   │  │ OpenSandbox MCP      │  │
-│  │  /fix    │  │  agent        │  │  Toolset (@8000)     │  │
-│  │ endpoint │  │  (LLM via     │  │  connects to         │  │
-│  │          │  │  OpenRouter)  │  │  opensandbox-server  │  │
-│  └──────────┘  └──────┬───────┘  └──────────────────────┘  │
-│                        │                                      │
-│                        ▼                                      │
-│  1. Create sandbox (fixer-agent-sandbox image)                │
-│  2. Run entrypoint (starts PostgreSQL)                        │
-│  3. Clone PR repo + checkout PR head                           │
-│  4. Run pytest baseline                                         │
-│  5. Agent loop: fix → pytest → verify (up to 5 iters)          │
-│  6. Push fix branch + post PR comment                           │
+│  Agent Service (agent/main.py, port 8081)                   │
+│  ┌──────────┐  ┌──────────────┐  ┌──────────────────────┐   │
+│  │ FastAPI  │  │ Google ADK   │  │ OpenSandbox MCP      │   │
+│  │  /fix    │  │  agent       │  │  Toolset (@8000)     │   │
+│  │ endpoint │  │  (LLM via    │  │  connects to         │   │
+│  │          │  │  OpenRouter) │  │  opensandbox-server  │   │
+│  └──────────┘  └──────┬───────┘  └──────────────────────┘   │
+│                        │                                    │
+│                        ▼                                    │
+│  1. Create sandbox (fixer-agent-sandbox image)              │
+│  2. Run entrypoint (starts PostgreSQL)                      │
+│  3. Clone PR repo + checkout PR head                        │
+│  4. Run pytest baseline                                     │
+│  5. Agent loop: fix → pytest → verify (up to 5 iters)       │
+│  6. Push fix branch + post PR comment                       │
 └─────────────────────────────────────────────────────────────┘
                 │
                 ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  Sandbox (Docker container @localhost:8080)                  │
+│  Sandbox (Docker container @localhost:8080)                 │
 │  ┌──────────────────────────────────────────────────┐       │
-│  │ fixer-agent-sandbox:latest                        │       │
-│  │  - Python 3.11-slim base                          │       │
-│  │  - PostgreSQL (started via entrypoint.sh)       │       │
-│  │  - git, curl, libpq-dev                           │       │
+│  │ fixer-agent-sandbox:latest                       │       │
+│  │  - Python 3.11-slim base                         │       │
+│  │  - PostgreSQL (started via entrypoint.sh)        │       │
+│  │  - git, curl, libpq-dev                          │       │
 │  └──────────────────────────────────────────────────┘       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## Monorepo Structure
+## Monorepo structure
 
 ```
 osbx-self-healing-ci/
@@ -76,12 +82,12 @@ osbx-self-healing-ci/
 
 ## Prerequisites
 
-- **Docker** (with buildx for multi-platform)
-- **Python 3.11+**
-- **OpenRouter API key** — https://openrouter.ai/keys
-- **GitHub token** with `repo` scope (read + push to fix branches)
+- Docker (with buildx for multi-platform)
+- Python 3.11+
+- OpenRouter API key
+- GitHub token with `repo` scope (read + push to fix branches)
 
-## Local Setup
+## Local setup
 
 ### 1. Build the sandbox image
 
@@ -148,7 +154,7 @@ The service will log `Session ready` on startup. When you POST to `/fix`, it wil
 | `open_pr`        | boolean  | no       | `true`  | Whether to open/fix the PR                       |
 | `debug`          | boolean  | no       | `false` | Stream agent thinking as `[think]` log lines     |
 
-Example:
+A sample request:
 
 ```bash
 curl -sf -X POST localhost:8081/fix \
@@ -160,7 +166,7 @@ curl -sf -X POST localhost:8081/fix \
   }'
 ```
 
-## Environment Variables
+## Environment variables
 
 ### agent/.env
 
