@@ -378,7 +378,7 @@ async def fix_endpoint(request: Request):
                 logger.info("Fix branch pushed")
 
                 fix_pr = repo.create_pull(
-                    title=f"fix: resolve test failures in PR #{pr_number}",
+                    title=f"fix: resolve test failures in PR #{pr_number} [agent]",
                     body=(
                         f"Automated fix for failing tests in #{pr_number}.\n\n"
                         f"**Changes made:**\n{fix_description}"
