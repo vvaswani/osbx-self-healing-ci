@@ -1,6 +1,6 @@
 """Fixer-agent FastAPI service.
 
-POST /fix takes {repository, pr_number[, pytest_output][, open_pr]} and runs:
+POST /fix takes {repository, pr_number[, pytest_output][, open_pr][, debug]} and runs:
 sandbox from the custom image → clone + checkout the PR head inside it →
 connect to the OpenSandbox MCP server → agent/pytest fix loop
 (prompts.AGENT_INSTRUCTION + prompts.DEBUG_MESSAGE) → stacked fix PR against
@@ -11,11 +11,14 @@ their log so the agent acts first; otherwise the service runs one baseline
 pytest to capture the current failure state before looping. Every agent turn
 is verified by a pytest run inside the sandbox.
 
+`debug` is optional (default false): when true, the agent's intermediate
+thinking / model commentary is streamed to the service log as [think] lines.
+
 Run:  python agent/main.py
 
 Prereqs (assumed running):
 - opensandbox-server                            (localhost:8080)
-- opensandbox-mcp --domain localhost:8080 --protocol http --transport streamable-http   (localhost:8000/mcp)
+- opensandbox-mcp --domain localhost:8080 --protocol http --transport streamable-http --api-key <guessme>  (localhost:8000/mcp)
 """
 
 import asyncio
@@ -40,7 +43,7 @@ from google.adk.tools.mcp_tool.mcp_toolset import (
 from google.genai import types
 from opensandbox.models.execd import RunCommandOpts
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 from opensandbox.config import ConnectionConfig  # noqa: E402 (needs dotenv first)
 from opensandbox.sandbox import Sandbox  # noqa: E402
@@ -70,23 +73,13 @@ PYTEST_OUTPUT_TO_LLM_CHARS = 10000
 AGENT_TURN_TIMEOUT_S = int(os.getenv("AGENT_TURN_TIMEOUT", "2000"))
 
 APP_NAME = "fixer_app"
-AGENT_NAME = "fixer-agent"
+AGENT_NAME = "fixer_agent"
 USER_ID = "local"
 DEFAULT_MODEL = "openrouter/deepseek/deepseek-chat-v3.1:free"
 
 MCP_URL = os.getenv("OPENSANDBOX_MCP_URL", "http://localhost:8000/mcp")
 
 app = FastAPI()
-
-
-def build_agent(tools: list, instruction: str):
-    """Build the root fixer agent bound to an already-connected list of MCP tools."""
-    return Agent(
-        name=AGENT_NAME,
-        model=LiteLlm(model=os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL)),
-        instruction=instruction,
-        tools=list(tools),
-    )
 
 
 async def run_cmd(
@@ -117,8 +110,14 @@ def _cap(text: str, lines: int) -> str:
     return "\n".join(all_lines[:lines]) + f"\n... ({len(all_lines) - lines} more lines)"
 
 
-async def run_agent_turn(runner: InMemoryRunner, session, message: types.Content) -> str:
-    """Run one agent turn; log tool calls and return the final response text."""
+async def run_agent_turn(
+    runner: InMemoryRunner, session, message: types.Content, debug: bool = False
+) -> str:
+    """Run one agent turn; log tool calls and return the final response text.
+
+    When *debug* is True, intermediate text events (the agent's chain-of-thought
+    or model commentary) are streamed to the log as ``[think]`` lines.
+    """
     description = ""
     async for event in runner.run_async(
         user_id=session.user_id,
@@ -131,8 +130,11 @@ async def run_agent_turn(runner: InMemoryRunner, session, message: types.Content
             if getattr(part, "function_call", None):
                 args = json.dumps(part.function_call.args)
                 logger.info(f"[tool ] {part.function_call.name}({args})")
-            elif part.text and event.is_final_response():
-                description = part.text.strip()
+            elif part.text:
+                if event.is_final_response():
+                    description = part.text.strip()
+                elif debug:
+                    logger.info(f"[think ] {part.text.strip()}")
     return description
 
 
@@ -144,6 +146,8 @@ async def fix_endpoint(request: Request):
     repository = body.get("repository")
     pr_number = body.get("pr_number")
     open_pr = body.get("open_pr", True)
+    debug = body.get("debug", False)
+    pytest_output_in = body.get("pytest_output") or ""
     github_token = os.getenv("GITHUB_TOKEN")
 
     if not repository:
@@ -156,7 +160,6 @@ async def fix_endpoint(request: Request):
         pr_number = int(pr_number)
     except ValueError:
         raise HTTPException(status_code=400, detail="pr_number must be an integer")
-    pytest_output_in = body.get("pytest_output") or ""
     if len(pytest_output_in) > PYTEST_INPUT_MAX_CHARS:
         pytest_output_in = pytest_output_in[-PYTEST_INPUT_MAX_CHARS:]
     if not github_token:
@@ -239,7 +242,12 @@ async def fix_endpoint(request: Request):
             raise RuntimeError(f"install-deps failed:\n{out}")
 
         # --- Fix loop ---------------------------------------------------------
-        agent = build_agent(tools, AGENT_INSTRUCTION)
+        agent = Agent(
+            name=AGENT_NAME,
+            model=LiteLlm(model=os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL)),
+            instruction=AGENT_INSTRUCTION.format(sandbox_id=sandbox.id),
+            tools=list(tools),
+        )
         runner = InMemoryRunner(agent=agent, app_name=APP_NAME)
         session = await runner.session_service.create_session(
             app_name=APP_NAME, user_id=USER_ID, session_id=session_id
@@ -295,7 +303,7 @@ async def fix_endpoint(request: Request):
 
             try:
                 fix_description = await asyncio.wait_for(
-                    run_agent_turn(runner, session, user_message),
+                    run_agent_turn(runner, session, user_message, debug=debug),
                     timeout=AGENT_TURN_TIMEOUT_S,
                 )
             except asyncio.TimeoutError:
@@ -324,7 +332,7 @@ async def fix_endpoint(request: Request):
             logger.info(f"Committing and pushing fix branch: {fix_branch}")
 
             git_steps = [
-                ("git-config-email", 'git config user.email "fixer-bot@example.com"', 30),
+                ("git-config-email", 'git config user.email "fixer-agent@example.com"', 30),
                 ("git-config-name", 'git config user.name "Fixer Agent"', 30),
                 ("git-checkout-fix", f"git checkout -B {fix_branch}", 30),
                 ("git-add", "git add -A", 30),
@@ -436,6 +444,7 @@ curl -X POST "http://localhost:8081/fix" \
   -H "Content-Type: application/json" \
   -d '{
     "repository": "owner/repo-name",
-    "pr_number": 1
+    "pr_number": 1,
+    "debug": true
   }'
 """
