@@ -1,0 +1,10 @@
+# [mcp] extra makes ADK itself enforce mcp>=1.24,<2 (its MCPToolset needs 1.x;
+# unconstrained resolution pulls mcp 2.x which breaks it)
+google-adk[mcp]
+litellm
+opensandbox
+opensandbox-mcp
+fastapi
+uvicorn
+PyGithub
+opentelemetry-exporter-otlp-proto-http==1.42.1  # google-adk pins otel-sdk<=1.42.1

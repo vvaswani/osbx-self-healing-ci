@@ -1,0 +1,120 @@
+name: agent-ci
+
+# App-level PRs only: opened PRs that touch app/
+on:
+  pull_request:
+    types: [opened]
+    paths:
+      - "app/**"
+
+# fixer pushes heal branches and posts on PRs
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  fixer-service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENSANDBOX_DOMAIN: localhost:8080
+      OPENSANDBOX_MCP_URL: http://localhost:8000/mcp
+      # custom image built from sandbox/Dockerfile, published to GHCR by the owner
+      OPENSANDBOX_IMAGE: ghcr.io/${{ github.repository_owner }}/fixer-agent-sandbox:latest
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: agent/requirements.txt
+
+      - name: Fail fast without API key
+        env:
+          HAS_KEY: ${{ secrets.OPENROUTER_API_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::error::Set the OPENROUTER_API_KEY repo secret to run CI."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent/requirements.txt opensandbox-server opensandbox-cli
+          # app under test: its own requirements first, repo root as fallback
+          if [ -f app/requirements.txt ]; then
+            pip install -r app/requirements.txt
+          elif [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+
+      - name: Run unit tests
+        id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          TEST_DIR=$([ -d app ] && echo app || echo .)
+          pytest "$TEST_DIR" --tb=short -q 2>&1 | tee pytest-output.txt
+
+      - name: Tests green — nothing to fix
+        if: steps.tests.outcome == 'success'
+        run: echo "All tests passed; skipping the fixer service."
+
+      # Heavy path (opensandbox server + MCP + fixer service) only on failure.
+      - name: Fix failing tests via fixer service
+        if: steps.tests.outcome == 'failure'
+        run: |
+          set -e
+
+          echo "Tests failed — invoking fixer for PR #${{ github.event.pull_request.number }}"
+
+          opensandbox-server init-config ~/.sandbox.toml --example docker
+          KEY=$(awk -F'"' '/api_key/{print $2; exit}' ~/.sandbox.toml || true)
+          if [ -n "$KEY" ]; then
+            echo "OPENSANDBOX_API_KEY=$KEY" >> "$GITHUB_ENV"
+          fi
+
+          nohup opensandbox-server > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break
+            sleep 2
+          done
+          (exec 3<>/dev/tcp/127.0.0.1/8080) || { cat server.log; exit 1; }
+
+          nohup opensandbox-mcp \
+            --domain localhost:8080 --protocol http \
+            --transport streamable-http > mcp.log 2>&1 &
+          for i in $(seq 1 30); do
+            (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null && break
+            sleep 2
+          done
+          (exec 3<>/dev/tcp/127.0.0.1/8000) || { cat mcp.log; exit 1; }
+
+          nohup python agent/main.py > service.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8081/docs >/dev/null 2>&1 && break
+            sleep 2
+          done
+          curl -sf http://localhost:8081/docs >/dev/null || { cat service.log; exit 1; }
+
+          PAYLOAD=$(jq -n \
+            --arg repo "${{ github.repository }}" \
+            --argjson pr "${{ github.event.pull_request.number }}" \
+            --arg out "$(head -c 20000 pytest-output.txt)" \
+            '{repository: $repo, pr_number: $pr, pytest_output: $out}')
+
+          curl -sf -X POST localhost:8081/fix \
+            -H 'Content-Type: application/json' \
+            -d "$PAYLOAD"
+
+      - name: Dump service logs on failure
+        if: failure()
+        run: |
+          echo "--- server.log ---"; tail -50 server.log || true
+          echo "--- mcp.log ---"; tail -50 mcp.log || true
+          echo "--- service.log ---"; tail -50 service.log || true
+          echo "--- pytest-output.txt ---"; tail -100 pytest-output.txt || true
