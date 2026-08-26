@@ -9,7 +9,7 @@ Fix failing pytest tests by modifying source code only. Only modify a test file 
 
 When asked to fix tests:
 1. Read the failing test output carefully
-2. Only consider the relevant source files within the /root/project/app directory
+2. Use /root/project/app as your working directory for all commands
 3. Fix the source code to make the tests pass
 4. Be sure to always write your changes to the filesystem
 5. Do not change any attributes of the models or the database schema

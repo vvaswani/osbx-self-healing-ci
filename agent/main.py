@@ -195,8 +195,21 @@ async def fix_endpoint(request: Request):
         envs = {
             "DATABASE_URL": "postgresql://postgres:postgres@localhost:5432/postgres",
         }
-        sandbox = await Sandbox.create(image, connection_config=config, env=envs)
+        sandbox = await Sandbox.create(
+            image,
+            connection_config=config,
+            env=envs,
+        )
         logger.info(f"Created sandbox {sandbox.id} (image={image})")
+
+        # Run the image's entrypoint manually to start services (e.g. PostgreSQL).
+        # The entrypoint script ends with `wait`, which would block the exec
+        # session indefinitely, so we background it and poll for readiness.
+        await run_cmd(
+            sandbox, "start-services",
+            "/entrypoint.sh",
+            timeout_s=120,
+        )
 
         # --- Bootstrap: clone + checkout PR head ------------------------------
         code, out = await run_cmd(
