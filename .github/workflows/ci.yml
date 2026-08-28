@@ -1,0 +1,73 @@
+name: agent-ci
+
+# App-level PRs only: opened PRs that touch app/
+on:
+  pull_request:
+    types: [opened]
+    paths:
+      - "app/**"
+
+# fixer pushes heal branches and posts on PRs
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  fixer-service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENSANDBOX_DOMAIN: localhost:8080
+      OPENSANDBOX_MCP_URL: http://localhost:8000/mcp
+      # custom image built from sandbox/Dockerfile, published to GHCR by the owner
+      OPENSANDBOX_IMAGE: ghcr.io/${{ github.repository_owner }}/fixer-agent-sandbox:latest
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: agent/requirements.txt
+
+      - name: Fail fast without API key
+        run: |
+          if [[ -z "$OPENROUTER_API_KEY" ]]; then
+            echo "::error::Set the OPENROUTER_API_KEY repo secret to run CI."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent/requirements.txt opensandbox-server opensandbox-cli
+          pip install -r app/requirements.txt
+
+      - name: Run unit tests
+        id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pytest app --tb=short -q 2>&1 | tee pytest-output.txt
+
+      - name: Tests green — nothing to fix
+        if: steps.tests.outcome == 'success'
+        run: echo "All tests passed; skipping the fixer service."
+
+      # Heavy path (opensandbox server + MCP + fixer service) only on failure.
+      - name: Fix failing tests via fixer service
+        if: steps.tests.outcome == 'failure'
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: ci/run-fixer.sh
+
+      - name: Dump service logs on failure
+        if: failure()
+        run: |
+          echo "--- server.log ---"; tail -50 server.log || true
+          echo "--- mcp.log ---"; tail -50 mcp.log || true
+          echo "--- service.log ---"; tail -50 service.log || true
+          echo "--- pytest-output.txt ---"; tail -100 pytest-output.txt || true
