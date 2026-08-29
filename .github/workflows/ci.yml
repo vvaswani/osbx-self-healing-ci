@@ -100,15 +100,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r agent/requirements.txt opensandbox-server opensandbox-cli
 
-      - name: Authenticate with registry
+      - name: Authenticate with container registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GH_TOKEN }}
 
-      # Heavy path (opensandbox server + MCP + fixer service) — only runs after tests fail.
-      - name: Run fixer service
+      # Heavy path (opensandbox server + MCP + fixer service), only runs after tests fail.
+      - name: Run fixer agent with sandbox and MCP tools
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
