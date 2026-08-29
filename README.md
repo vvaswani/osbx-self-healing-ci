@@ -96,32 +96,24 @@ cd sandbox
 docker build -t fixer-agent-sandbox:latest .
 ```
 
-### 2. Configure and start the OpenSandbox server
+### 2. Start the OpenSandbox server
 
-The agent needs an OpenSandbox server running on `localhost:8080`. Initialize its config with an API key:
+The agent needs an OpenSandbox server running on `localhost:8080`. Use `OPENSANDBOX_INSECURE_SERVER=YES` to skip API key authentication (recommended for local development):
 
 ```bash
-opensandbox-server init-config ~/.sandbox.toml
-# Edit ~/.sandbox.toml and set:
-#   api_key = "guessme"   (or any secret you choose)
-#   host = "0.0.0.0"
-#   port = 8080
-opensandbox-server --config ~/.sandbox.toml
+OPENSANDBOX_INSECURE_SERVER=YES opensandbox-server
 ```
 
 ### 3. Start the OpenSandbox MCP server
 
-The OpenSandbox MCP server bridges the agent's tools (file read/write, command execution) to the OpenSandbox server. It needs the same API key:
+The OpenSandbox MCP server bridges the agent's tools (file read/write, command execution) to the OpenSandbox server. With `OPENSANDBOX_INSECURE_SERVER=YES` on the server, no `--api-key` is needed here either:
 
 ```bash
-opensandbox-mcp \
+OPENSANDBOX_INSECURE_SERVER=YES opensandbox-mcp \
   --domain localhost:8080 \
   --protocol http \
-  --transport streamable-http \
-  --api-key guessme
+  --transport streamable-http
 ```
-
-> The `--api-key` must match the key in `~/.sandbox.toml`.
 
 ### 4. Install agent dependencies and run the agent service
 
@@ -138,7 +130,7 @@ The service will log `Session ready` on startup. When you POST to `/fix`, it wil
 3. Clone the PR's repository and checkout the PR head
 4. Run pytest to capture the baseline failures
 5. Run the Google ADK agent (up to 5 iterations) to fix the code
-6. Push the changes to a new `fixer/heal-*` branch
+6. Push the changes to a new `fix/pr-{pr_number}-{hash}` branch
 7. Post a structured comment on the PR describing the fix
 
 ### 5. Run the self-healing agent on a PR branch.
@@ -166,17 +158,100 @@ curl -sf -X POST localhost:8081/fix \
   }'
 ```
 
+## GitHub CI (automated self-healing)
+
+The workflow in `.github/workflows/ci.yml` automatically runs the self-healing agent when tests fail in a PR. It has two jobs:
+
+```
+┌─────────────────┐           ┌────────────────────┐
+│  tests         │   fail   │  fix-failing-tests │
+│  ───────────── │───────▶  │  ────────────────  │
+│  ┌─────────┐   │           │  1. Download      │
+│  │ pytest  │   │           │     test output   │
+│  │ + Postgres│ │           │  2. Start         │
+│  │  service  │  │           │     sandbox + MCP │
+│  └─────────┘   │           │  3. Run agent     │
+│  Upload failure│           │     (POST /fix)   │
+│  ──────output   │           │  4. Open fix PR   │
+│                 │           │  5. Comment on    │
+│                 │           │     original PR  │
+└─────────────────┘           └────────────────────┘
+```
+
+**Triggers**: `pull_request` → `opened` event on files matching `app/**`.
+
+**Job 1 — `tests`**: Runs `pytest app/` with a PostgreSQL service container. If tests pass, no fixer runs. If tests fail, the output is saved as a `pytest-output` artifact.
+
+**Job 2 — `fix-failing-tests`**: Runs only if job 1 fails (`if: failure()`). It:
+1. Downloads the `pytest-output` artifact
+2. Starts the OpenSandbox server + MCP server
+3. Starts the fixer agent service (`python agent/main.py`)
+4. Sends a `POST /fix` with the failed test output
+5. Dumps all service logs (`server.log`, `mcp.log`, `service.log`) on failure for debugging
+
+The `GITHUB_TOKEN` (auto-provided by GitHub Actions) is used for:
+- **Git operations** (clone, fetch, push) inside the sandbox — embedded in HTTPS URLs
+- **GHCR authentication** — pulls the `fixer-agent-sandbox` Docker image
+
+## GitHub repository configuration
+
+Before CI can run correctly, the following must be configured in your GitHub repository:
+
+### Secrets
+
+| Name | Description |
+|------|-------------|
+| `OPENROUTER_API_KEY` | Required. API key from [OpenRouter](https://openrouter.ai/keys) for the LLM model that fixes code. |
+
+### Variables
+
+| Name | Default | Description |
+|------|---------|-------------|
+| `OPENSANDBOX_DOMAIN` | `localhost:8080` | Sandbox server address. |
+| `OPENSANDBOX_MCP_URL` | `http://localhost:8000/mcp` | MCP server URL for sandbox tools. |
+| `OPENSANDBOX_IMAGE` | `ghcr.io/{owner}/fixer-agent-sandbox:latest` | Docker image for execution sandbox. |
+| `OPENROUTER_MODEL` | `openrouter/deepseek/deepseek-chat-v3.1:free` | OpenRouter model identifier. |
+
+> **Note:** If you change any of the above variables, re-run the CI workflow to pick up the new values.
+
+### Image publishing
+
+The sandbox Docker image is **not built during CI** — it must be pre-built and published to GHCR before the fixer job runs:
+
+```bash
+# Build and publish the sandbox image (replace <owner> with your GitHub username/org)
+cd sandbox
+docker build -t ghcr.io/<owner>/fixer-agent-sandbox:latest .
+docker push ghcr.io/<owner>/fixer-agent-sandbox:latest
+```
+
+The `docker/login-action` in CI authenticates using `GITHUB_TOKEN` (not a PAT), which is possible when `packages: read` permission is granted and the token owner has write access to the package.
+
+### Permissions
+
+The workflow sets the following permissions at the job level:
+
+```yaml
+permissions:
+  contents: write      # git push to create fix branches
+  pull-requests: write # create fix PRs and post comments
+  packages: read       # pull the sandbox image from GHCR
+```
+
 ## Environment variables
 
 ### agent/.env
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-...        # Required: LLM access
-GITHUB_TOKEN=ghp_...                   # Required: GitHub API access
+GITHUB_TOKEN=ghp_...                   # Required: GitHub API access (clone/push/PR comments)
 OPENROUTER_MODEL=...                   # Optional: LLM model override
 OPENSANDBOX_DOMAIN=localhost:8080      # Optional: sandbox server address
-OPENSANDBOX_API_KEY=guessme            # Optional: must match server config
-OPENSANDBOX_IMAGE=fixer-agent-sandbox:latest  # Optional: sandbox image
+OPENSANDBOX_MCP_URL=http://localhost:8000/mcp  # Optional: MCP server URL
+OPENSANDBOX_INSECURE_SERVER=YES        # Use insecure mode instead of API key auth
+OPENSANDBOX_IMAGE=fixer-agent-sandbox:latest  # Optional: sandbox image (local tag)
 HOST=0.0.0.0                           # Optional: agent service bind
 PORT=8081                              # Optional: agent service port
 ```
+
+> In CI, `GITHUB_TOKEN`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `OPENSANDBOX_DOMAIN`, `OPENSANDBOX_MCP_URL`, `OPENSANDBOX_IMAGE`, and `OPENSANDBOX_INSECURE_SERVER=YES` are all set as job-level env vars in the workflow — the `.env` file is only needed for local development.
