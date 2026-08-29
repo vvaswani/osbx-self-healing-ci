@@ -88,6 +88,7 @@ jobs:
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -132,7 +133,7 @@ jobs:
 
           # --- fixer agent ---
           echo "::group::Start fixer agent"
-          nohup python agent/main.py > service.log 2>&1 &
+          nohup env GITHUB_TOKEN="$GITHUB_TOKEN" python agent/main.py > service.log 2>&1 &
           wait_for_http http://localhost:8081/docs || { echo "::error::Fixer agent failed to start"; cat service.log; exit 1; }
           echo "::endgroup::"
 
