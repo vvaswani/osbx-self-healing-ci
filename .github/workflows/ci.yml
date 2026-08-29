@@ -71,7 +71,7 @@ jobs:
       OPENSANDBOX_IMAGE: ${{ vars.OPENSANDBOX_IMAGE || format('ghcr.io/{0}/fixer-agent-sandbox:latest', github.repository_owner) }}
       OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/nvidia/nemotron-3.5-lightning:free' }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
       OPENSANDBOX_INSECURE_SERVER: YES
     steps:
       - uses: actions/checkout@v6
@@ -105,14 +105,14 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ github.token }}
+          password: ${{ secrets.GH_TOKEN }}
 
       # Heavy path (opensandbox server + MCP + fixer service) — only runs after tests fail.
       - name: Run fixer service
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
         run: |
           set -euo pipefail
 
