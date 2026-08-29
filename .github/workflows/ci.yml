@@ -17,12 +17,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      OPENSANDBOX_DOMAIN: localhost:8080
-      OPENSANDBOX_MCP_URL: http://localhost:8000/mcp
+      OPENSANDBOX_DOMAIN: ${{ vars.OPENSANDBOX_DOMAIN || 'localhost:8080' }}
+      OPENSANDBOX_MCP_URL: ${{ vars.OPENSANDBOX_MCP_URL || 'http://localhost:8000/mcp' }}
       # custom image built from sandbox/Dockerfile, published to GHCR by the owner
-      OPENSANDBOX_IMAGE: ghcr.io/${{ github.repository_owner }}/fixer-agent-sandbox:latest
+      OPENSANDBOX_IMAGE: ${{ vars.OPENSANDBOX_IMAGE || format('ghcr.io/{0}/fixer-agent-sandbox:latest', github.repository_owner) }}
+      OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/nvidia/nemotron-3.5-lightning:free' }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       GITHUB_TOKEN: ${{ github.token }}
+      OPENSANDBOX_INSECURE_SERVER: YES
     steps:
       - uses: actions/checkout@v4
 
@@ -52,11 +54,11 @@ jobs:
           set -o pipefail
           pytest app --tb=short -q 2>&1 | tee pytest-output.txt
 
-      - name: Tests green — nothing to fix
+      - name: Check unit tests
         if: steps.tests.outcome == 'success'
         run: echo "All tests passed; skipping the fixer service."
 
-      # Heavy path (opensandbox server + MCP + fixer service) only on failure.
+      # Run agent on failure
       - name: Fix failing tests via fixer service
         if: steps.tests.outcome == 'failure'
         env:
@@ -91,14 +93,6 @@ jobs:
           # --- sandbox server ---
           echo "::group::Start sandbox server"
           opensandbox-server init-config ~/.sandbox.toml --example docker
-
-          # Extract the generated API key using tomllib (robust TOML parsing)
-          KEY=$(python -c "
-          import tomllib
-          with open('$HOME/.sandbox.toml', 'rb') as f:
-              print(tomllib.load(f).get('api_key', ''))
-          " 2>/dev/null || true)
-          [ -n "$KEY" ] && echo "OPENSANDBOX_API_KEY=$KEY" >> "$GITHUB_ENV"
 
           nohup opensandbox-server > server.log 2>&1 &
           wait_for_port 8080 || { echo "::error::Sandbox server failed to start"; cat server.log; exit 1; }

@@ -17,8 +17,8 @@ thinking / model commentary is streamed to the service log as [think] lines.
 Run:  python agent/main.py
 
 Prereqs (assumed running):
-- opensandbox-server                            (localhost:8080)
-- opensandbox-mcp --domain localhost:8080 --protocol http --transport streamable-http --api-key <guessme>  (localhost:8000/mcp)
+-  OPENSANDBOX_INSECURE_SERVER=YES opensandbox-server                            (localhost:8080)
+- opensandbox-mcp --domain localhost:8080 --protocol http --transport streamable-http [--api-key <guessme>]  (localhost:8000/mcp)
 """
 
 import asyncio
@@ -187,10 +187,10 @@ async def fix_endpoint(request: Request):
         logger.info(f"{len(tools)} tools: {[t.name for t in tools]}")
 
         # --- Sandbox ----------------------------------------------------------
-        image = os.getenv("OPENSANDBOX_IMAGE", "fixer-agent-sandbox:latest")
+        image = os.getenv("OPENSANDBOX_IMAGE", "ghcr.io/vvaswani/fixer-agent-sandbox:latest")
         config = ConnectionConfig(
             domain=os.getenv("OPENSANDBOX_DOMAIN", "localhost:8080"),
-            api_key=os.getenv("OPENSANDBOX_API_KEY") or None,
+            # api_key=os.getenv("OPENSANDBOX_API_KEY") or None,
         )
         envs = {
             "DATABASE_URL": "postgresql://postgres:postgres@localhost:5432/postgres",
